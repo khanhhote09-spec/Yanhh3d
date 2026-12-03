@@ -77,6 +77,8 @@
         .btn:disabled { opacity: .3; pointer-events: none; }
         .btn.find { background: #0a84ff; color: #fff; }
         .btn.set { background: #30d158; color: #000; }
+        .btn.shield { background: #2c2c2e; color: #64d2ff; }
+        .btn.shield.off { color: #ff453a; opacity: .75; }
         svg { width: 15px; height: 15px; fill: currentColor; pointer-events: none; }
 
         @media (max-width: 420px) {
@@ -123,6 +125,7 @@
             <button class="btn" id="home" title="Trang chủ"><svg viewBox="0 0 24 24"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg></button>
             <input type="text" id="url" placeholder="Nhập link hoặc tìm kiếm..." autocomplete="off" spellcheck="false">
             <button class="btn find" id="find" title="Tìm kiếm / Đi tới"><svg viewBox="0 0 24 24"><path d="M15.5 14h-.8l-.3-.3a6.5 6.5 0 10-.7.7l.3.3v.8l5 5 1.5-1.5-5-5zm-6 0A4.5 4.5 0 1114 9.5 4.5 4.5 0 019.5 14z"/></svg></button>
+            <button class="btn shield" id="shield" title="Chặn tab/popup lạ: Bật"><svg viewBox="0 0 24 24"><path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm0 10.99h7c-.53 4.12-3.28 7.79-7 8.94V12H5V6.3l7-3.11v8.8z"/></svg></button>
             <button class="btn set" id="set" title="Lưu làm link mặc định"><svg viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 01-2-2V5a2 2 0 012-2h7l2 2h5a2 2 0 012 2v12a2 2 0 01-2 2zm-6-11h-2v3H8l4 4 4-4h-3v-3z"/></svg></button>
         </div>
     </div>
@@ -130,18 +133,69 @@
     <video id="wlVideo" muted playsinline loop preload="none"></video>
 
     <script>
-        window.open = () => null;
-        document.addEventListener('click', e => {
-            const a = e.target.closest('a');
-            if (a && ['_blank', '_top', '_parent'].includes(a.target)) a.target = '_self';
-        }, true);
-
         const $ = id => document.getElementById(id);
         const DEFAULT_URL = 'https://yanhh3d.now';
         const MAX_TABS = 4;
         const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
         const isUnsafeScheme = v => /^(javascript|data|vbscript):/i.test(v.trim());
         const getHome = () => localStorage.getItem('custom_main_link') || DEFAULT_URL;
+
+        let blockPopups = localStorage.getItem('block_popups_v1') !== '0';
+        let lastUserGestureAt = 0;
+        let lastTabSwitchAt = 0;
+
+        const markGesture = () => { lastUserGestureAt = Date.now(); };
+        ['pointerdown', 'touchstart', 'click', 'keydown'].forEach(ev => {
+            document.addEventListener(ev, markGesture, { capture: true, passive: true });
+        });
+
+        // Chặn mở cửa sổ/tab mới qua window.open và khóa tên cửa sổ
+        const blockedPopupProxy = new Proxy({}, {
+            get(_, prop) {
+                if (prop === 'closed') return true;
+                if (prop === 'focus' || prop === 'blur' || prop === 'close') return () => {};
+                return () => null;
+            },
+            set() { return true; }
+        });
+
+        try {
+            Object.defineProperty(window, 'name', {
+                configurable: true,
+                get: () => '',
+                set: () => {}
+            });
+        } catch {
+            window.name = '';
+        }
+
+        window.open = function (url) {
+            if (!blockPopups) return null;
+            // Nếu người dùng bấm link có url hợp lệ trong lúc có thao tác, mở ngay trong tab hiện tại thay vì bật cửa sổ mới
+            if (url && !isUnsafeScheme(String(url)) && Date.now() - lastUserGestureAt < 1200) {
+                const resolved = String(url).trim();
+                const targetUrl = /^https?:\/\//i.test(resolved) ? resolved : new URL(resolved, getHome()).href;
+                go(targetUrl, true);
+            }
+            return blockedPopupProxy;
+        };
+
+        // Chặn các thẻ <a> mở tab/cửa sổ ngoài (_blank, _top, _parent hoặc target lạ)
+        document.addEventListener('click', e => {
+            if (!blockPopups) return;
+            const a = e.target.closest('a');
+            if (!a) return;
+            const t = (a.getAttribute('target') || '').trim().toLowerCase();
+            if (t && t !== '_self') {
+                a.setAttribute('target', '_self');
+            }
+            const href = (a.getAttribute('href') || '').trim();
+            if (!href || href === '#' || /^javascript:/i.test(href)) {
+                e.preventDefault();
+                e.stopPropagation();
+            }
+        }, true);
+
         const getTitle = u => {
             try {
                 if (u.includes('google.com/search')) return 'Tìm: ' + (new URL(u).searchParams.get('q') || 'Google');
@@ -151,6 +205,13 @@
 
         let tabs = [], curId = null, focusTimer = null;
         const curTab = () => tabs.find(t => t.id === curId);
+
+        function syncShieldButton() {
+            const btn = $('shield');
+            if (!btn) return;
+            btn.classList.toggle('off', !blockPopups);
+            btn.title = blockPopups ? 'Chặn tab/popup lạ: Bật' : 'Chặn tab/popup lạ: Tắt';
+        }
 
         function toggleBar(open) {
             clearTimeout(focusTimer);
@@ -193,6 +254,7 @@
         }
 
         function switchTab(id) {
+            lastTabSwitchAt = Date.now();
             curId = id;
             tabs.forEach(t => {
                 const active = t.id === id;
@@ -248,6 +310,7 @@
                 <div class="tab ${x.id === curId ? 'on' : ''}" onclick="event.stopPropagation(); switchTab(${x.id})">
                     <span>${esc(x.title)}</span><b onclick="closeTab(${x.id}, event)">&times;</b>
                 </div>`).join('') + `<button class="add" onclick="event.stopPropagation(); addTab()">+</button>`;
+            syncShieldButton();
         }
 
         $('url').onkeypress = e => { if (e.key === 'Enter') submitQuery(); };
@@ -260,6 +323,12 @@
             try { t.f.contentWindow.location.reload(); } catch { go(t.url, true); }
         };
         $('home').onclick = e => { e.stopPropagation(); go(getHome()); };
+        $('shield').onclick = e => {
+            e.stopPropagation();
+            blockPopups = !blockPopups;
+            localStorage.setItem('block_popups_v1', blockPopups ? '1' : '0');
+            syncShieldButton();
+        };
         $('set').onclick = e => {
             e.stopPropagation();
             let v = $('url').value.trim() || getHome();
@@ -276,7 +345,10 @@
         const closeBar = e => { e.preventDefault(); toggleBar(false); };
         $('bg').addEventListener('click', closeBar);
         $('bg').addEventListener('touchstart', closeBar, { passive: false });
-        document.addEventListener('DOMContentLoaded', () => addTab());
+        document.addEventListener('DOMContentLoaded', () => {
+            syncShieldButton();
+            addTab();
+        });
 
         const onFs = () => {
             const fs = document.fullscreenElement || document.webkitFullscreenElement;
@@ -317,7 +389,16 @@
             }
         });
 
-        window.addEventListener('focus', () => { if (!wl) lockScreen(); });
+        window.addEventListener('focus', () => {
+            if (!wl) lockScreen();
+            // Nếu vừa chuyển tab rồi mất/lấy focus lại bất thường thì giữ tab hiện tại ổn định
+            if (blockPopups && Date.now() - lastTabSwitchAt < 300) {
+                const t = curTab();
+                if (t && t.f && !t.f.classList.contains('on')) {
+                    switchTab(t.id);
+                }
+            }
+        });
         ['pointerdown', 'touchstart', 'click', 'keydown'].forEach(ev => {
             document.addEventListener(ev, () => { if (!wl) lockScreen(); }, { passive: true });
         });
