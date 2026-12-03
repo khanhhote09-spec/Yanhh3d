@@ -96,18 +96,13 @@
         iframe {
             position: absolute; inset: 0; width: calc(100% + 20px) !important; height: 100% !important;
             border: none; display: none; -webkit-user-select: text !important; user-select: text !important;
-            transform: translateZ(0);
         }
         iframe.on { display: block; }
 
+        /* Ẩn nút nổi nhưng vẫn chạm vùng góc trên phải để mở thanh công cụ */
         .bar:not(.on) .pill {
             opacity: 0;
             pointer-events: none;
-        }
-
-        #wlVideo {
-            position: fixed; width: 1px; height: 1px; opacity: 0.001;
-            pointer-events: none; bottom: 0; right: 0; z-index: -1;
         }
     </style>
 </head>
@@ -127,8 +122,6 @@
         </div>
     </div>
 
-    <video id="wlVideo" muted playsinline loop preload="none"></video>
-
     <script>
         window.open = () => null;
         document.addEventListener('click', e => {
@@ -137,10 +130,7 @@
         }, true);
 
         const $ = id => document.getElementById(id);
-        const DEFAULT_URL = 'https://yanhh3d.now';
-        const MAX_TABS = 4; // Giới hạn số tab giữ trong bộ nhớ để tránh lag mạng/RAM
-        const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-        const isUnsafeScheme = v => /^(javascript|data|vbscript):/i.test(v.trim());
+        const DEFAULT_URL = 'https://yanhh3d.now/';
         const getHome = () => localStorage.getItem('custom_main_link') || DEFAULT_URL;
         const getTitle = u => {
             try {
@@ -149,71 +139,37 @@
             } catch { return u.replace(/^https?:\/\//i, '').split('/')[0] || 'Tab mới'; }
         };
 
-        let tabs = [], curId = null, focusTimer = null;
+        let tabs = [], curId = null;
         const curTab = () => tabs.find(t => t.id === curId);
 
         function toggleBar(open) {
-            clearTimeout(focusTimer);
             $('bar').classList.toggle('on', open);
             $('bg').classList.toggle('on', open);
-            if (open) {
-                render();
-                focusTimer = setTimeout(() => { $('url').focus(); $('url').select(); }, 40);
-            } else {
-                $('url').blur();
-            }
-        }
-
-        function suspendInactiveTabs(keepId) {
-            // Tạm dừng các iframe ẩn để giảm tải mạng & CPU nền
-            tabs.forEach(t => {
-                if (t.id !== keepId && t.f.src !== 'about:blank') {
-                    t.suspendedSrc = t.f.src;
-                    t.f.src = 'about:blank';
-                }
-            });
+            if (open) { render(); setTimeout(() => { $('url').focus(); $('url').select(); }, 40); }
+            else $('url').blur();
         }
 
         function addTab(url = getHome()) {
-            // Nếu vượt MAX_TABS, đóng tab cũ nhất không hoạt động
-            while (tabs.length >= MAX_TABS) {
-                const oldest = tabs.find(t => t.id !== curId);
-                if (!oldest) break;
-                oldest.f.remove();
-                tabs = tabs.filter(t => t.id !== oldest.id);
-            }
-
             const id = Date.now() + Math.random();
             const f = document.createElement('iframe');
             f.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
             f.allowFullscreen = true;
             f.sandbox = 'allow-scripts allow-same-origin allow-forms';
-            f.loading = 'eager';
             f.src = url;
             $('box').appendChild(f);
-            tabs.push({ id, f, url, suspendedSrc: null, title: getTitle(url) });
+            tabs.push({ id, f, url, title: getTitle(url) });
             switchTab(id);
         }
 
         function switchTab(id) {
             curId = id;
-            tabs.forEach(t => {
-                const active = t.id === id;
-                t.f.classList.toggle('on', active);
-                if (active && t.suspendedSrc) {
-                    t.f.src = t.suspendedSrc;
-                    t.suspendedSrc = null;
-                }
-            });
-            suspendInactiveTabs(id);
+            tabs.forEach(t => t.f.classList.toggle('on', t.id === id));
             render();
         }
 
         function closeTab(id, e) {
             e.stopPropagation();
             const idx = tabs.findIndex(t => t.id === id);
-            if (idx === -1) return;
-            tabs[idx].f.src = 'about:blank';
             tabs[idx].f.remove();
             tabs.splice(idx, 1);
             if (!tabs.length) return addTab();
@@ -221,24 +177,19 @@
             else render();
         }
 
-        function go(url, forceReload = false) {
+        function go(url) {
             const t = curTab();
             if (!t) return;
-            const sameUrl = t.url === url && !forceReload && t.f.src && t.f.src !== 'about:blank';
             t.url = url;
-            t.suspendedSrc = null;
             t.title = getTitle(url);
             toggleBar(false);
-            if (!sameUrl) {
-                t.f.src = url;
-            }
+            t.f.src = url;
             render();
         }
 
         function submitQuery() {
             const v = $('url').value.trim();
             if (!v) return go(getHome());
-            if (isUnsafeScheme(v)) return go(`https://www.google.com/search?q=${encodeURIComponent(v)}&igu=1`);
             const isUrl = /^https?:\/\//i.test(v) || (v.includes('.') && !v.includes(' '));
             go(isUrl ? (/^https?:\/\//i.test(v) ? v : 'https://' + v) : `https://www.google.com/search?q=${encodeURIComponent(v)}&igu=1`);
         }
@@ -249,25 +200,18 @@
             $('url').value = t.url;
             $('tabs').innerHTML = tabs.map(x => `
                 <div class="tab ${x.id === curId ? 'on' : ''}" onclick="event.stopPropagation(); switchTab(${x.id})">
-                    <span>${esc(x.title)}</span><b onclick="closeTab(${x.id}, event)">&times;</b>
+                    <span>${x.title}</span><b onclick="closeTab(${x.id}, event)">&times;</b>
                 </div>`).join('') + `<button class="add" onclick="event.stopPropagation(); addTab()">+</button>`;
         }
 
         $('url').onkeypress = e => { if (e.key === 'Enter') submitQuery(); };
         $('find').onclick = e => { e.stopPropagation(); submitQuery(); };
-        $('rel').onclick = e => {
-            e.stopPropagation();
-            const t = curTab();
-            if (!t) return;
-            toggleBar(false);
-            try { t.f.contentWindow.location.reload(); } catch { go(t.url, true); }
-        };
+        $('rel').onclick = e => { e.stopPropagation(); const t = curTab(); if (t) { toggleBar(false); t.f.src = t.url; } };
         $('home').onclick = e => { e.stopPropagation(); go(getHome()); };
         $('set').onclick = e => {
             e.stopPropagation();
             let v = $('url').value.trim() || getHome();
-            if (isUnsafeScheme(v)) v = DEFAULT_URL;
-            else if (!/^https?:\/\//i.test(v)) v = 'https://' + v;
+            if (!/^https?:\/\//i.test(v)) v = 'https://' + v;
             localStorage.setItem('custom_main_link', v);
             toggleBar(false);
         };
@@ -289,46 +233,23 @@
         document.addEventListener('fullscreenchange', onFs);
         document.addEventListener('webkitfullscreenchange', onFs);
 
-        // Giữ màn hình luôn sáng (Wake Lock khi tương tác, chỉ bật fallback video khi Wake Lock không khả dụng)
+        // Giữ màn hình luôn sáng (Screen Wake Lock API)
         let wl = null;
-        const vid = $('wlVideo');
-        const SILENT_WEBM = 'data:video/webm;base64,GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJERTsJEB+VBJ+UgQIZAQAAAAAAAB70kIMBAADf+8m7gIAAAAAAAF70kIMBAADf+8m7gIAAAAAAAB70kIMBAADf+8m7gIAAAAAAAF70kIMBAADf+8m7gIAAAAAA';
-
         const lockScreen = async () => {
-            if (document.visibilityState !== 'visible') return;
-            if ('wakeLock' in navigator) {
+            if ('wakeLock' in navigator && document.visibilityState === 'visible') {
                 if (wl) return;
                 try {
                     wl = await navigator.wakeLock.request('screen');
-                    if (!vid.paused) vid.pause();
-                    wl.addEventListener('release', () => {
-                        wl = null;
-                        if (document.visibilityState === 'visible') setTimeout(lockScreen, 300);
-                    });
-                    return;
+                    wl.addEventListener('release', () => { wl = null; });
                 } catch {}
             }
-            if (!vid.src) vid.src = SILENT_WEBM;
-            if (vid.paused) vid.play().catch(() => {});
         };
-
+        document.addEventListener('DOMContentLoaded', lockScreen);
         document.addEventListener('visibilitychange', () => {
-            if (document.visibilityState === 'visible') {
-                wl = null;
-                lockScreen();
-            } else if (!vid.paused) {
-                vid.pause();
-            }
+            if (document.visibilityState === 'visible') lockScreen();
         });
-
-        window.addEventListener('focus', () => { if (!wl) lockScreen(); });
-        ['pointerdown', 'touchstart', 'click', 'keydown'].forEach(ev => {
+        ['click', 'touchstart'].forEach(ev => {
             document.addEventListener(ev, () => { if (!wl) lockScreen(); }, { passive: true });
-        });
-        window.addEventListener('blur', () => {
-            setTimeout(() => {
-                if (document.activeElement && document.activeElement.tagName === 'IFRAME' && !wl) lockScreen();
-            }, 50);
         });
     </script>
 </body>
